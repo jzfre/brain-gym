@@ -5,7 +5,19 @@ export function validateRubricEvaluation(
   problem: GeneratedProblemCommon,
   evaluation: EvaluationCommon
 ): number {
-  const normalize = (name: string) => name.trim().toLowerCase();
+  // Models often echo a dimension with different spacing or punctuation
+  // ("Rollback / config decision"). Compare letters and digits only, unless
+  // that would merge two of this problem's own dimensions.
+  const strict = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
+  const loose = (name: string) =>
+    name
+      .normalize("NFKC")
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, "");
+  const names = problem.rubric.dimensions.map((d) => d.name);
+  const looseIsUnambiguous =
+    new Set(names.map(loose)).size === names.length && names.every((name) => loose(name) !== "");
+  const normalize = looseIsUnambiguous ? loose : strict;
   const rubric = new Map(problem.rubric.dimensions.map((d) => [normalize(d.name), d]));
   if (rubric.size !== problem.rubric.dimensions.length || rubric.has("") || rubric.size === 0) {
     throw new Error("Evaluation: problem has an invalid rubric");

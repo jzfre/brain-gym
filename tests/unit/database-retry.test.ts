@@ -43,3 +43,12 @@ it("does not mistake an application bug for a transient outage", async () => {
   await expect(retryDatabaseOperation(operation)).rejects.toBe(error);
   expect(operation).toHaveBeenCalledTimes(1);
 });
+
+it("retries an interactive transaction that could not start or expired", async () => {
+  const operation = vi
+    .fn()
+    .mockRejectedValueOnce(failure("P2028"))
+    .mockResolvedValueOnce({ id: "saved" });
+  expect(await retryDatabaseOperation(operation)).toEqual({ id: "saved" });
+  expect(operation).toHaveBeenCalledTimes(2);
+});

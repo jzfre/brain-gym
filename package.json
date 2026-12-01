@@ -15,6 +15,7 @@
     "db:down": "docker compose down",
     "db:migrate": "prisma migrate dev",
     "db:seed": "tsx prisma/seed.ts",
+    "prompts:publish": "tsx prisma/publish-prompts.ts",
     "db:studio": "prisma studio",
     "db:reset": "prisma migrate reset --force",
     "postinstall": "prisma generate",
@@ -27,6 +28,7 @@
     "test:restart": "tsx scripts/restart-smoke.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.14.0",
     "@prisma/client": "5.22.0",
     "@radix-ui/react-label": "2.1.0",
     "@radix-ui/react-radio-group": "1.2.1",

@@ -1,4 +1,12 @@
-export function SubmissionError({ error, problemId }: { error: string | null; problemId: string }) {
+export function SubmissionError({
+  error,
+  problemId,
+  savedAttemptId = null
+}: {
+  error: string | null;
+  problemId: string;
+  savedAttemptId?: number | null;
+}) {
   if (!error) return null;
   return (
     <div
@@ -12,6 +20,11 @@ export function SubmissionError({ error, problemId }: { error: string | null; pr
           href={`/login?next=${encodeURIComponent(`/today?problemId=${problemId}`)}`}
         >
           Sign in again
+        </a>
+      ) : null}
+      {savedAttemptId ? (
+        <a className="mt-2 inline-block underline" href={`/history/${savedAttemptId}`}>
+          Open the saved attempt
         </a>
       ) : null}
     </div>

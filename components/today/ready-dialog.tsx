@@ -31,6 +31,13 @@ export function ReadyDialog({
       aria-describedby="ready-description"
       aria-labelledby="ready-title"
       onCancel={(event) => event.preventDefault()}
+      // Browsers do not always honour the cancelled Escape (a dialog opened
+      // without user activation, or a repeated press). The Start button is the
+      // only way forward, so a dialog that closed while mounted reopens.
+      onClose={(event) => {
+        const element = event.currentTarget;
+        if (element.isConnected && !element.open) element.showModal();
+      }}
       className="m-auto w-[calc(100%_-_2rem)] max-w-md rounded-lg border bg-card p-6 text-card-foreground shadow-lg backdrop:bg-background/80 backdrop:backdrop-blur-sm"
     >
       <h2 id="ready-title" className="text-2xl font-semibold tracking-tight">

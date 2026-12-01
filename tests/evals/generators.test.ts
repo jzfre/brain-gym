@@ -5,7 +5,7 @@ import { generateIncidentProblem } from "@/lib/exercises/incident-response/gener
 import { runStructured } from "@/lib/openai/run-model";
 import { lsatProblem, rubricProblem } from "./fixtures";
 
-vi.mock("@/lib/config", () => ({ getConfig: () => ({ openai: { model: "test-model" } }) }));
+vi.mock("@/lib/config", () => ({ getConfig: () => ({ llm: { model: "test-model" } }) }));
 vi.mock("@/lib/prompts/registry", () => ({ loadActivePrompt: async () => ({ content: "Generator instructions" }) }));
 vi.mock("@/lib/openai/run-model", () => ({ runStructured: vi.fn() }));
 beforeEach(() => vi.clearAllMocks());

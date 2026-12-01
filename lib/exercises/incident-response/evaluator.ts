@@ -30,11 +30,11 @@ export async function evaluateIncidentAttempt(input: EvaluateInput): Promise<Eva
 
   const result = await runStructured({
     purpose: ModelRunPurpose.EVALUATE_ATTEMPT,
-    model: cfg.openai.model,
-    reasoningEffort: cfg.openai.reasoningEffort,
+    model: cfg.llm.model,
+    reasoningEffort: cfg.llm.effort,
     schema: IncidentEvaluationSchema,
     schemaName: "IncidentEvaluation",
-    timeoutMs: cfg.openai.evalTimeoutMs,
+    timeoutMs: cfg.llm.evalTimeoutMs,
     input: [
       { role: "system", content: base.content },
       { role: "system", content: `${ev.content}\n\n${EVALUATOR_BOUNDARY}` },

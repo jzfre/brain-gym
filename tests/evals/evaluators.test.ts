@@ -6,7 +6,7 @@ import { runStructured } from "@/lib/openai/run-model";
 import { lsatProblem, lsatFeedback, rubricProblem, rubricFeedback } from "./fixtures";
 
 vi.mock("@/lib/config", () => ({
-  getConfig: () => ({ openai: { model: "test-model", evalTimeoutMs: 1234 } })
+  getConfig: () => ({ llm: { model: "test-model", evalTimeoutMs: 1234 } })
 }));
 vi.mock("@/lib/prompts/registry", () => ({ loadActivePrompt: async () => ({ content: "Evaluator instructions" }) }));
 vi.mock("@/lib/openai/run-model", () => ({ runStructured: vi.fn() }));

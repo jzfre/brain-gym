@@ -15,12 +15,19 @@ export const AnswerSection = z.object({
   title: NonBlank,
   description: NonBlank.nullable()
 });
+// Strict structured outputs reject the JSON Schema "uri" format that
+// z.string().url() emits, so validity is enforced only by a refinement, which
+// is checked at runtime and never sent to the model.
+function isHttpUrl(value: string): boolean {
+  try {
+    return /^https?:$/.test(new URL(value).protocol);
+  } catch {
+    return false;
+  }
+}
 export const SourceCitation = z.object({
   title: NonBlank,
-  url: z
-    .string()
-    .url()
-    .refine((value) => /^https?:\/\//i.test(value), "Source URL must use HTTP or HTTPS"),
+  url: z.string().refine(isHttpUrl, "Source URL must be a valid HTTP or HTTPS URL"),
   publisher: NonBlank.nullable()
 });
 

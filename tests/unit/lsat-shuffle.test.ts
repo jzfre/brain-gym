@@ -74,3 +74,27 @@ it.each(["choice b is correct", "The first option is correct", "Option two is co
   const source = { ...question, explanation };
   expect(shuffleLsatQuestion(source, () => 0)).toEqual(source);
 });
+
+describe("ordinary prose does not disable shuffling", () => {
+  it.each([
+    "A city replaced its bus fleet, and a year later ridership rose by a third.",
+    "Critics, e.g. a transit union, argue that a fare cut explains the change; i.e. price did.",
+    "The answer a commuter gives depends on the options a city offers and the choice a rider makes."
+  ])("still shuffles: %s", (stimulus) => {
+    const shuffled = shuffleLsatQuestion({ ...question, stimulus }, () => 0);
+    expect(shuffled.correctChoice).toBe("E");
+    expect(shuffled.choices.E).toBe("alpha");
+  });
+
+  it.each([
+    "(A) is the only option that addresses the gap.",
+    "A is correct because it rules out the alternative cause.",
+    "Unlike A, this restates the conclusion.",
+    "The credited response is A.",
+    "Answer A works; option (b) does not.",
+    "Choices C and D both strengthen the argument."
+  ])("preserves order when a label is referenced: %s", (explanation) => {
+    const source = { ...question, explanation };
+    expect(shuffleLsatQuestion(source, () => 0)).toEqual(source);
+  });
+});

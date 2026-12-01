@@ -318,6 +318,78 @@ describe("durable PostgreSQL job store", () => {
     );
   });
 
+  it("clears a stale failed status when an attempt gets its first job", async () => {
+    const attempt = await attemptFixture();
+    await prisma.attempt.update({ where: { id: attempt.id }, data: { status: "EVAL_FAILED" } });
+    expect((await evaluation(String(attempt.id))).status).toBe("QUEUED");
+    expect((await prisma.attempt.findUniqueOrThrow({ where: { id: attempt.id } })).status).toBe(
+      "SUBMITTED"
+    );
+  });
+
+  it("drops pinned prompts and unfinished model requests on an explicit retry", async () => {
+    const queued = await evaluation();
+    const job = (await claimJob())!;
+    await prisma.backgroundJob.update({
+      where: { id: job.id },
+      data: { payload: { attemptId: 42, promptSnapshots: { "EVALUATOR::MEMO": { id: "v1" } } } }
+    });
+    const run = { purpose: "EVALUATE_ATTEMPT" as const, model: "fixture", requestPayload: {} };
+    const pending = await prisma.modelRun.create({
+      data: { ...run, status: "PENDING", backgroundJobId: job.id, jobStep: 1 }
+    });
+    const paid = await prisma.modelRun.create({
+      data: { ...run, status: "COMPLETED", backgroundJobId: job.id, jobStep: 0 }
+    });
+    await failJob(job.id, job.leaseToken!, "Prompt produced unusable output");
+    const retry = await evaluation();
+    expect(retry.id).toBe(queued.id);
+    // The request identity survives; only the prompts pinned by the failed run go.
+    expect(retry.payload).toEqual({ attemptId: 42 });
+    expect(await prisma.modelRun.findUniqueOrThrow({ where: { id: pending.id } })).toMatchObject({
+      status: "ERROR",
+      jobStep: null
+    });
+    // A completed, paid response is still replayed instead of bought again.
+    expect(await prisma.modelRun.findUniqueOrThrow({ where: { id: paid.id } })).toMatchObject({
+      status: "COMPLETED",
+      jobStep: 0
+    });
+  });
+
+  it("confines a failed embedding write to its savepoint inside the fenced commit", async () => {
+    await generation();
+    const job = (await claimJob())!;
+    const embedding = async () =>
+      (
+        await prisma.$queryRaw<Array<{ stored: boolean }>>`
+          SELECT embedding IS NOT NULL AS stored FROM "Problem" WHERE id = ${problemId}`
+      )[0].stored;
+    const commit = (literal: string, title: string) =>
+      withJobLease(job, async (tx) => {
+        await tx.problem.update({ where: { id: problemId }, data: { title } });
+        await tx.$executeRaw`SAVEPOINT problem_embedding`;
+        try {
+          await tx.$executeRaw`UPDATE "Problem" SET embedding = ${literal}::vector WHERE id = ${problemId}`;
+          await tx.$executeRaw`RELEASE SAVEPOINT problem_embedding`;
+        } catch {
+          await tx.$executeRaw`ROLLBACK TO SAVEPOINT problem_embedding`;
+        }
+        // A statement after the failure proves the transaction is still usable.
+        await tx.backgroundJob.update({ where: { id: job.id }, data: { checkpoint: { title } } });
+      });
+    await commit("[1,2]", "Saved despite a wrong vector size");
+    expect(await prisma.problem.findUniqueOrThrow({ where: { id: problemId } })).toMatchObject({
+      title: "Saved despite a wrong vector size"
+    });
+    expect(await embedding()).toBe(false);
+    expect((await getJob(job.id, userId))!.checkpoint).toEqual({
+      title: "Saved despite a wrong vector size"
+    });
+    await commit(`[${Array.from({ length: 1536 }, () => 0.5).join(",")}]`, "Saved with embedding");
+    expect(await embedding()).toBe(true);
+  });
+
   it("marks the persisted attempt failed when repeated worker crashes exhaust its claims", async () => {
     const attempt = await attemptFixture();
     await evaluation(String(attempt.id));

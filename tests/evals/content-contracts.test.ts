@@ -105,4 +105,26 @@ describe("rubric arithmetic", () => {
     evaluation.dimensions[0].score = 5;
     expect(validateRubricEvaluation(problem, evaluation)).toBe(1.1); // 5 / 45 * 10
   });
+
+  it("accepts a dimension name that differs only in spacing, case or punctuation", () => {
+    const problem = rubricProblem(5);
+    const evaluation = rubricFeedback(5);
+    problem.rubric.dimensions[0].name = "Rollback/config decision";
+    evaluation.dimensions[0].name = " rollback / Config  decision ";
+    expect(() => validateRubricEvaluation(problem, evaluation)).not.toThrow();
+    evaluation.dimensions[0].name = "Rollback decision";
+    expect(() => validateRubricEvaluation(problem, evaluation)).toThrow(/unexpected or duplicate/);
+  });
+
+  it("keeps exact matching when loose matching would merge two rubric dimensions", () => {
+    const problem = rubricProblem(5);
+    const evaluation = rubricFeedback(5);
+    problem.rubric.dimensions[0].name = "A/B";
+    problem.rubric.dimensions[1].name = "AB";
+    evaluation.dimensions[0].name = "A/B";
+    evaluation.dimensions[1].name = "AB";
+    expect(() => validateRubricEvaluation(problem, evaluation)).not.toThrow();
+    evaluation.dimensions[0].name = "A / B";
+    expect(() => validateRubricEvaluation(problem, evaluation)).toThrow(/unexpected or duplicate/);
+  });
 });

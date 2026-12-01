@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { retryDatabaseOperation } from "@/lib/db/retry";
+import { isTransientDatabaseError, retryDatabaseOperation } from "@/lib/db/retry";
 import { Difficulty, ExerciseSlug, PromptRole, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db/client";
 import type { GeneratedProblemCommon } from "@/lib/exercises/types";
@@ -15,7 +15,7 @@ import { findSimilarProblems } from "@/lib/memory/similarity";
 import type { BackgroundJob } from "@prisma/client";
 import type { DedupOutcome } from "@/lib/memory/dedup";
 import type { GenerateInput } from "@/lib/exercises/types";
-import { saveCheckpoint, withJobLease, finishJob } from "./store";
+import { saveCheckpoint, withJobLease, finishJob, LeaseLostError } from "./store";
 import { jobContext } from "./context";
 
 type GenerationCheckpoint = {
@@ -139,13 +139,13 @@ async function generate(job: BackgroundJob): Promise<void> {
         model:
           saved?.model ??
           (await prisma.modelRun.findUnique({ where: { id: outcome.result.modelRunId } }))?.model ??
-          cfg.openai.model
+          cfg.llm.model
       };
       await saveCheckpoint(job.id, job.leaseToken!, json(checkpoint));
-      const created = await retryDatabaseOperation(() =>
+      await retryDatabaseOperation(() =>
         withJobLease(job, async (tx) => {
-          // If a connection died after COMMIT, recover this exact candidate rather
-          // than create another exercise or spend another model call.
+          // If a retried transaction finds its own earlier insert, keep this exact
+          // candidate rather than create another exercise or spend a model call.
           const committed = await tx.problem.findUnique({ where: { id: candidateId } });
           if (committed) {
             await tx.backgroundJob.update({
@@ -202,6 +202,26 @@ async function generate(job: BackgroundJob): Promise<void> {
               });
             }
 
+            // The embedding commits together with the problem, so a crash or a
+            // lost COMMIT acknowledgement can never leave a problem that later
+            // semantic duplicate checks cannot see. Embeddings must still never
+            // roll back an otherwise valid exercise (e.g. vector dimension or
+            // extension failure): the savepoint confines such a failure.
+            if (outcome.embedding) {
+              const literal = `[${outcome.embedding.join(",")}]`;
+              await tx.$executeRaw`SAVEPOINT problem_embedding`;
+              try {
+                await tx.$executeRaw`UPDATE "Problem" SET embedding = ${literal}::vector WHERE id = ${inserted.id}`;
+                await tx.$executeRaw`RELEASE SAVEPOINT problem_embedding`;
+              } catch (err) {
+                await tx.$executeRaw`ROLLBACK TO SAVEPOINT problem_embedding`;
+                console.error(
+                  `[generate] embedding for problem ${inserted.id} could not be stored:`,
+                  err
+                );
+              }
+            }
+
             await tx.backgroundJob.update({
               where: { id: job.id },
               data: completeData({ problemId: inserted.id })
@@ -210,17 +230,6 @@ async function generate(job: BackgroundJob): Promise<void> {
           }
         })
       );
-
-      // Embeddings improve duplicate prevention but must never roll back an
-      // otherwise valid exercise (e.g. vector dimension or extension failure).
-      if (outcome.embedding) {
-        try {
-          const literal = `[${outcome.embedding.join(",")}]`;
-          await prisma.$executeRaw`UPDATE "Problem" SET embedding = ${literal}::vector WHERE id = ${created.id}`;
-        } catch (err) {
-          console.error(`[generate] embedding for problem ${created.id} could not be stored:`, err);
-        }
-      }
 
       return;
     } catch (err) {
@@ -245,7 +254,7 @@ async function generate(job: BackgroundJob): Promise<void> {
           avoidanceHint,
           modelStep: jobContext.getStore()?.nextStep ?? 0,
           exerciseTypeId: exerciseType.id,
-          model: cfg.openai.model
+          model: cfg.llm.model
         };
         await saveCheckpoint(job.id, job.leaseToken!, json(saved));
         continue;
@@ -276,6 +285,7 @@ async function evaluate(job: BackgroundJob): Promise<void> {
     return;
   }
   let checkpoint = job.checkpoint as unknown as EvaluationCheckpoint | null;
+  const resumed = checkpoint !== null;
   if (!checkpoint) {
     const cfg = getConfig();
     const prompt = await loadActivePrompt({
@@ -316,12 +326,52 @@ async function evaluate(job: BackgroundJob): Promise<void> {
       evaluatorPromptVersionId: prompt.id,
       model:
         (await prisma.modelRun.findUnique({ where: { id: result.modelRunId } }))?.model ??
-        cfg.openai.model,
+        cfg.llm.model,
       modelStep: jobContext.getStore()?.nextStep ?? 0
     };
     await saveCheckpoint(job.id, job.leaseToken!, json(checkpoint));
   }
   const saved = checkpoint;
+  try {
+    await storeEvaluation(job, attemptId, saved);
+  } catch (error) {
+    // A lost lease or an unreachable database says nothing about the result:
+    // keep the checkpoint so the next owner stores it. Any other failure keeps
+    // it once, so an explicit retry can store the paid result without another
+    // model call. If storing a checkpoint that an earlier run left behind
+    // fails again, the result itself cannot be stored and replaying it would
+    // fail forever: forget it and the stored model response, so the next retry
+    // asks the model again with the prompts active at that time.
+    if (
+      resumed &&
+      !(error instanceof LeaseLostError) &&
+      !isTransientDatabaseError(error) &&
+      !jobContext.getStore()?.signal?.aborted
+    ) {
+      const message = error instanceof Error ? error.message : String(error);
+      await withJobLease(job, async (tx) => {
+        await tx.backgroundJob.update({
+          where: { id: job.id },
+          data: { checkpoint: Prisma.DbNull }
+        });
+        await tx.modelRun.updateMany({
+          where: { backgroundJobId: job.id, jobStep: saved.modelStep - 1, status: "COMPLETED" },
+          data: { status: "ERROR", error: `Evaluation could not be stored: ${message}` }
+        });
+      }).catch((cleanupError) => {
+        if (!(cleanupError instanceof LeaseLostError))
+          console.error("[evaluate] could not discard an unusable checkpoint:", cleanupError);
+      });
+    }
+    throw error;
+  }
+}
+
+async function storeEvaluation(
+  job: BackgroundJob,
+  attemptId: number,
+  saved: EvaluationCheckpoint
+): Promise<void> {
   const e = saved.evaluation;
   await retryDatabaseOperation(() =>
     withJobLease(job, async (tx) => {

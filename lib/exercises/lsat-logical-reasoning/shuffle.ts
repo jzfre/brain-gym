@@ -29,10 +29,16 @@ export function shuffleLsatQuestion(
     ...Object.values(question.choices),
     ...Object.values(question.distractorAnalyses)
   ];
-  // Includes articles "a"/"A" and common positional phrasing. False positives
-  // reduce randomization; missing a reference can change the correct answer.
+  // False positives reduce randomization; missing a reference can change the
+  // correct answer. The check is case-sensitive so the article "a" in ordinary
+  // prose does not disable shuffling for every question. It matches:
+  //   - "choice B", "Option (c)", "answers D" (lowercase "a" is left to prose)
+  //   - a parenthesized letter such as "(A)" or "(b)"
+  //   - a standalone capital B-E ("C is wrong", "Neither A nor B")
+  //   - a capital A used as a label ("Unlike A, ...", "A is correct", "A.")
   // This is a conservative guard, not a semantic proof of label independence.
-  const letterReference = /\b[a-e]\b/i;
+  const letterReference =
+    /\b(?:[Cc]hoices?|[Oo]ptions?|[Aa]nswers?)\s+\(?(?:[A-E]|[b-e])\b|\([A-Ea-e]\)|\b[B-E]\b|\bA(?:[,:;)]|\.(?:\s|$)|\s+(?:is|was)\b)/;
   const positionReference =
     /\b(first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th|preceding|previous|following|next|above|below|former|latter)\s+(answer|option|choice)s?\b|\b(answer|option|choice)s?\s+(one|two|three|four|five|[1-5])\b|\b(both|all|none|neither|either|any)\b.{0,40}\b(above|below|preceding|following)\b/i;
   if (prose.some((text) => letterReference.test(text) || positionReference.test(text))) {

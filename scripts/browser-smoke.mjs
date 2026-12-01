@@ -411,6 +411,56 @@ try {
   assert.equal(await page.evaluate((k) => localStorage.getItem(k), pendingKey), null);
   assert.equal(generationPosts, 2);
   note("persisted completed/failed jobs recover, explicit problem URL takes precedence", "passed");
+  // A link that carries a new request must never start paid work by itself.
+  const linkedId = randomUUID();
+  await page.goto(
+    origin + `/today?generationId=${linkedId}&exerciseSlug=INCIDENT_RESPONSE&difficulty=HARD`
+  );
+  await page.getByText("Nothing has started yet", { exact: false }).waitFor();
+  await sleep(500);
+  assert.equal(generationPosts, 2, "Opening a link must not POST a generation");
+  assert.equal(await page.evaluate((k) => localStorage.getItem(k), pendingKey), null);
+  await page.getByRole("button", { name: "Discard", exact: true }).click();
+  await page.waitForURL(origin + "/today");
+  assert(await page.getByRole("tab", { name: "Memo", exact: true }).isEnabled());
+  assert.equal(generationPosts, 2);
+  note("link-supplied generation waits for a click and can be discarded", "passed");
+  // Escape must never leave the start screen without its only control.
+  await page.evaluate((k) => localStorage.removeItem(k), key(memoId));
+  await page.goto(origin + `/today?problemId=${memoId}`);
+  const startAgain = page.getByRole("button", { name: "Start exercise", exact: true });
+  await startAgain.waitFor();
+  await page.getByRole("heading", { name: "Ready to start?" }).click();
+  for (let press = 0; press < 3; press++) {
+    await page.keyboard.press("Escape");
+    await sleep(100);
+  }
+  assert(await startAgain.isVisible(), "Start dialog must survive repeated Escape");
+  await startAgain.click();
+  await page.locator("#memo-0").waitFor();
+  note("start dialog survives repeated Escape", "passed");
+  // A spent submission id is replaced so the edited answer can still be saved.
+  const spentId = await page.evaluate(
+    (k) => JSON.parse(localStorage.getItem(k)).clientSubmissionId,
+    key(memoId)
+  );
+  await page.route("**/api/attempts", (route) =>
+    route.fulfill({ status: 409, json: { error: "submission_conflict", attemptId: 987 } })
+  );
+  await page.locator("#memo-0").fill("Edited after the first version was saved.");
+  await page.getByRole("button", { name: "Submit", exact: true }).click();
+  await page.getByText("An earlier version of this answer was already saved", { exact: false }).waitFor();
+  assert.equal(
+    await page.getByRole("link", { name: "Open the saved attempt", exact: true }).getAttribute("href"),
+    "/history/987"
+  );
+  const freshId = await page.evaluate(
+    (k) => JSON.parse(localStorage.getItem(k)).clientSubmissionId,
+    key(memoId)
+  );
+  assert.notEqual(freshId, spentId, "A conflicted draft must get a new submission id");
+  await page.unroute("**/api/attempts");
+  note("submission conflict links the saved attempt and frees the draft to resubmit", "passed");
   const blocked = await browser.newContext();
   await blocked.addInitScript(() =>
     Object.defineProperty(window, "localStorage", {

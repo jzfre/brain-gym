@@ -8,14 +8,15 @@ import {
   passwordMatches
 } from "@/lib/auth";
 
-import { loginRetryAfter, recordLoginFailure } from "@/lib/auth/login-limit";
+import { loginClientKey, loginRetryAfter, recordLoginFailure } from "@/lib/auth/login-limit";
 
 export const runtime = "nodejs";
 
 const Body = z.object({ password: z.string().min(1).max(1024) });
 
 export async function POST(req: Request) {
-  const retryAfter = loginRetryAfter();
+  const client = loginClientKey(req);
+  const retryAfter = loginRetryAfter(client);
   if (retryAfter) {
     return NextResponse.json(
       { error: "too_many_attempts" },
@@ -30,7 +31,7 @@ export async function POST(req: Request) {
   const cfg = getConfig();
 
   if (!(await passwordMatches(parsed.data.password, cfg.appPassword))) {
-    recordLoginFailure();
+    recordLoginFailure(client);
     return NextResponse.json({ error: "invalid_password" }, { status: 401 });
   }
 

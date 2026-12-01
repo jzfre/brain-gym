@@ -55,8 +55,8 @@ export async function generateLsatProblem(input: GenerateInput): Promise<Generat
 
   const result = await runStructured({
     purpose: ModelRunPurpose.GENERATE_PROBLEM,
-    model: cfg.openai.model,
-    reasoningEffort: cfg.openai.reasoningEffort,
+    model: cfg.llm.model,
+    reasoningEffort: cfg.llm.effort,
     schema: LsatGeneratedProblemSchema,
     schemaName: "LsatGeneratedProblem",
     input: [

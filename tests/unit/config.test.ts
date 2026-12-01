@@ -150,3 +150,33 @@ describe("config: embedding & dedup", () => {
     expect(() => parseConfig({ ...baseEnv, DEDUP_NEIGHBOR_K: "0" })).toThrow();
   });
 });
+
+describe("model provider selection", () => {
+  const anthropicEnv = (() => {
+    const { OPENAI_API_KEY: _key, OPENAI_MODEL: _model, ...rest } = baseEnv as Record<string, string>;
+    return { ...rest, MODEL_PROVIDER: "anthropic", ANTHROPIC_API_KEY: "sk-ant-test" };
+  })();
+
+  it("uses OpenAI by default", () => {
+    expect(parseConfig(baseEnv).llm).toMatchObject({ provider: "openai", model: baseEnv.OPENAI_MODEL });
+  });
+
+  it("defaults Anthropic to Opus 5.5 at xhigh effort and needs no OpenAI settings", () => {
+    const cfg = parseConfig(anthropicEnv);
+    expect(cfg.llm).toEqual({
+      provider: "anthropic",
+      model: "claude-opus-5-5",
+      effort: "xhigh",
+      evalTimeoutMs: 600_000
+    });
+    expect(cfg.anthropic).toMatchObject({ maxTokens: 64_000, timeoutMs: 1_200_000 });
+    expect(cfg.openai.apiKey).toBe("");
+  });
+
+  it("requires the key of the selected provider and rejects unknown values", () => {
+    expect(() => parseConfig({ ...anthropicEnv, ANTHROPIC_API_KEY: "" })).toThrow(/ANTHROPIC_API_KEY/);
+    expect(() => parseConfig({ ...baseEnv, MODEL_PROVIDER: "other" })).toThrow(/MODEL_PROVIDER/);
+    expect(() => parseConfig({ ...anthropicEnv, ANTHROPIC_EFFORT: "minimal" })).toThrow(/ANTHROPIC_EFFORT/);
+    expect(() => parseConfig({ ...anthropicEnv, ANTHROPIC_MAX_TOKENS: "500000" })).toThrow(/ANTHROPIC_MAX_TOKENS/);
+  });
+});

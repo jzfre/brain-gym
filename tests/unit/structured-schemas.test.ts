@@ -41,5 +41,8 @@ describe("OpenAI structured output schema compatibility", () => {
     expect(format.strict).toBe(true);
     expect(format.schema.type).toBe("object");
     assertStrictObjects(format.schema);
+    // Strict structured outputs reject string formats such as "uri". The fake
+    // model server accepts any schema, so only this check catches a regression.
+    expect(JSON.stringify(format.schema)).not.toContain('"format"');
   });
 });

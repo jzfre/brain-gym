@@ -22,25 +22,26 @@ const deps = vi.hoisted(() => ({
   complete: vi.fn(),
   finish: vi.fn(),
   lease: vi.fn(),
-  modelRun: vi.fn()
+  modelRun: vi.fn(),
+  discardRuns: vi.fn()
 }));
 vi.mock("@/lib/db/client", () => ({
   prisma: {
     exerciseType: { findUniqueOrThrow: deps.exerciseType },
     problem: { findMany: deps.findMany },
     attempt: { findUnique: deps.findAttempt },
-    modelRun: { findUnique: deps.modelRun },
-    $executeRaw: deps.embedding
+    modelRun: { findUnique: deps.modelRun }
   }
 }));
 vi.mock("@/lib/jobs/store", () => ({
   saveCheckpoint: deps.checkpoint,
   finishJob: deps.finish,
-  withJobLease: deps.lease
+  withJobLease: deps.lease,
+  LeaseLostError: class LeaseLostError extends Error {}
 }));
 vi.mock("@/lib/config", () => ({
   getConfig: () => ({
-    openai: { model: "current-config-model" },
+    llm: { model: "current-config-model" },
     dedup: { similarityThreshold: 0.85, maxRetries: 3, neighborK: 5 }
   })
 }));
@@ -144,7 +145,9 @@ beforeEach(() => {
       evaluation: { create: deps.createEvaluation, findUnique: deps.findEvaluation },
       evaluationDimension: { create: deps.createDimension },
       attempt: { update: deps.updateAttempt },
-      backgroundJob: { update: deps.complete }
+      backgroundJob: { update: deps.complete },
+      modelRun: { updateMany: deps.discardRuns },
+      $executeRaw: deps.embedding
     })
   );
 });
@@ -189,11 +192,33 @@ describe("durable generation handler", () => {
 
   it("keeps the committed problem when optional embedding persistence fails", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
-    deps.embedding.mockRejectedValueOnce(new Error("vector extension error"));
+    deps.embedding.mockImplementation(async (sql: TemplateStringsArray) => {
+      if (sql[0].startsWith("UPDATE")) throw new Error("vector extension error");
+    });
     await expect(processJob(generationJob)).resolves.toBeUndefined();
+    // The failed statement is undone inside the same transaction, which then
+    // still commits the problem and the job result.
+    expect(deps.embedding.mock.calls.map(([sql]) => sql[0].split(" ")[0])).toEqual([
+      "SAVEPOINT",
+      "UPDATE",
+      "ROLLBACK"
+    ]);
     expect(deps.complete).toHaveBeenCalledOnce();
     expect(log).toHaveBeenCalled();
     log.mockRestore();
+  });
+
+  it("stores the embedding in the transaction that commits the problem", async () => {
+    await processJob(generationJob);
+    const order = (mock: { mock: { invocationCallOrder: number[] } }) =>
+      mock.mock.invocationCallOrder[0];
+    expect(order(deps.create)).toBeLessThan(order(deps.embedding));
+    expect(order(deps.embedding)).toBeLessThan(order(deps.complete));
+    expect(deps.embedding.mock.calls.map(([sql]) => sql[0].split(" ")[0])).toEqual([
+      "SAVEPOINT",
+      "UPDATE",
+      "RELEASE"
+    ]);
   });
 
   it("retries a concurrent exact collision within the remaining generation budget", async () => {
@@ -290,6 +315,35 @@ describe("durable evaluation handler", () => {
     await processJob({ ...evaluationJob, checkpoint });
     expect(deps.evaluate).not.toHaveBeenCalled();
     expect(deps.createEvaluation).toHaveBeenCalledTimes(2);
+  });
+
+  it("forgets a checkpoint that could not be stored on a second run", async () => {
+    deps.createEvaluation.mockRejectedValue(new Error("value cannot be stored"));
+    await expect(processJob(evaluationJob)).rejects.toThrow("value cannot be stored");
+    // The first failure keeps the paid result for one free retry.
+    expect(deps.discardRuns).not.toHaveBeenCalled();
+    const checkpoint = deps.checkpoint.mock.calls[0][2];
+    await expect(processJob({ ...evaluationJob, checkpoint })).rejects.toThrow(
+      "value cannot be stored"
+    );
+    expect(deps.complete).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { checkpoint: Prisma.DbNull } })
+    );
+    expect(deps.discardRuns).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ jobStep: checkpoint.modelStep - 1, status: "COMPLETED" }),
+        data: expect.objectContaining({ status: "ERROR" })
+      })
+    );
+  });
+
+  it("keeps a checkpoint when a resumed run only hit a temporary database error", async () => {
+    deps.createEvaluation.mockRejectedValueOnce(new Error("write failed"));
+    await expect(processJob(evaluationJob)).rejects.toThrow("write failed");
+    const checkpoint = deps.checkpoint.mock.calls[0][2];
+    deps.createEvaluation.mockRejectedValue(transientFailure());
+    await expect(processJob({ ...evaluationJob, checkpoint })).rejects.toBeDefined();
+    expect(deps.discardRuns).not.toHaveBeenCalled();
   });
 
   it("retries temporary database errors without another evaluator call", async () => {

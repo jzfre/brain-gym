@@ -2,10 +2,12 @@ import { randomUUID } from "node:crypto";
 import {
   BackgroundJobKind,
   BackgroundJobStatus,
+  ModelRunStatus,
   type BackgroundJob,
   type Prisma
 } from "@prisma/client";
 import { prisma } from "@/lib/db/client";
+import { retryDatabaseOperation } from "@/lib/db/retry";
 import {
   JobCapacityError,
   JobConflictError,
@@ -143,9 +145,24 @@ export async function enqueueJob(input: EnqueueJobInput): Promise<BackgroundJob>
       if (existing) {
         // A failed model call or expired worker may already have a valid paid
         // result checkpoint. Keep it so retry resumes persistence instead.
+        // Anything that still has to call the model must use the prompts that
+        // are active now: an explicit retry is how a prompt fix reaches a
+        // failed attempt. Drop the pinned prompts and any request that was
+        // prepared with them but never completed.
+        const payload = { ...(existing.payload as Prisma.JsonObject) } as Prisma.InputJsonObject;
+        delete (payload as Record<string, unknown>).promptSnapshots;
+        await tx.modelRun.updateMany({
+          where: { backgroundJobId: existing.id, status: ModelRunStatus.PENDING },
+          data: {
+            status: ModelRunStatus.ERROR,
+            error: "Superseded by an explicit retry",
+            jobStep: null
+          }
+        });
         const requeued = await tx.backgroundJob.update({
           where: { id: existing.id },
           data: {
+            payload,
             status: BackgroundJobStatus.QUEUED,
             error: null,
             completedAt: null,
@@ -157,7 +174,11 @@ export async function enqueueJob(input: EnqueueJobInput): Promise<BackgroundJob>
         await updateEvaluationAttempt(tx, requeued, "SUBMITTED");
         return requeued;
       }
-      return tx.backgroundJob.create({ data: input });
+      const created = await tx.backgroundJob.create({ data: input });
+      // An attempt that failed before it had a job row (or under an older
+      // release) must stop reading as failed once its retry is queued.
+      await updateEvaluationAttempt(tx, created, "SUBMITTED");
+      return created;
     },
     { maxWait: 10_000, timeout: 10_000 }
   );
@@ -172,10 +193,14 @@ export async function claimJob(options: ClaimOptions = {}): Promise<BackgroundJo
     await expireExhaustedJobs(tx, maxAttempts, now);
     // SKIP LOCKED lets separate worker processes claim different jobs without
     // waiting for a worker currently committing a checkpoint/result.
+    // "leaseExpiresAt" is a timestamp without time zone that Prisma writes in
+    // UTC. Compare it with the UTC wall clock explicitly; a bare timestamptz
+    // comparison would reinterpret the column in the session time zone.
     const rows = await tx.$queryRaw<Array<{ id: string }>>`
       SELECT id FROM "BackgroundJob"
       WHERE (status = 'QUEUED' OR (status = 'RUNNING' AND
-        ("leaseExpiresAt" IS NULL OR "leaseExpiresAt" <= clock_timestamp())))
+        ("leaseExpiresAt" IS NULL OR
+         "leaseExpiresAt" <= (clock_timestamp() AT TIME ZONE 'UTC'))))
         AND attempts < ${maxAttempts}
       ORDER BY "createdAt", id
       LIMIT 1 FOR UPDATE SKIP LOCKED
@@ -278,9 +303,13 @@ export async function saveCheckpoint(
   token: string,
   checkpoint: Prisma.InputJsonValue
 ): Promise<void> {
-  await withJobLease({ id: jobId, leaseToken: token }, async (tx) => {
-    await tx.backgroundJob.update({ where: { id: jobId }, data: { checkpoint } });
-  });
+  // Overwriting the checkpoint is idempotent, and it protects a paid model
+  // result, so a short database blip must not fail the job.
+  await retryDatabaseOperation(() =>
+    withJobLease({ id: jobId, leaseToken: token }, async (tx) => {
+      await tx.backgroundJob.update({ where: { id: jobId }, data: { checkpoint } });
+    })
+  );
 }
 
 export async function finishJob(

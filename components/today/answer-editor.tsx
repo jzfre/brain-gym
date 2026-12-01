@@ -8,7 +8,7 @@ import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { Timer } from "./timer";
 import { FeedbackPanel } from "./feedback-panel";
-import { saveAttemptAndEvaluate } from "./requests";
+import { saveAttemptAndEvaluate, SubmissionConflict } from "./requests";
 import type { ExerciseDraft, DraftUpdate } from "./draft-storage";
 import { SubmissionError } from "./submission-error";
 import { MemoSections } from "./memo-sections";
@@ -49,6 +49,7 @@ export function AnswerEditor({ problem, slug, draft, updateDraft, onSubmitted }:
   const [stopped, setStopped] = useState(false);
   const [attemptId, setAttemptId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [conflictAttemptId, setConflictAttemptId] = useState<number | null>(null);
 
   async function submit(responseText: string) {
     if (submittingRef.current) return;
@@ -56,6 +57,7 @@ export function AnswerEditor({ problem, slug, draft, updateDraft, onSubmitted }:
     setSubmitting(true);
     setStopped(true); // freeze the timer the moment the user commits the final answer
     setError(null);
+    setConflictAttemptId(null);
     try {
       const elapsed = Math.floor((Date.now() - (draft.startedAt ?? Date.now())) / 1000);
       const aid = await saveAttemptAndEvaluate({
@@ -67,6 +69,12 @@ export function AnswerEditor({ problem, slug, draft, updateDraft, onSubmitted }:
       setAttemptId(aid);
       onSubmitted(aid);
     } catch (e) {
+      if (e instanceof SubmissionConflict) {
+        // That id is spent on the earlier content. Without a new one every
+        // later submit of this draft, even after a reload, conflicts again.
+        updateDraft({ clientSubmissionId: crypto.randomUUID() });
+        setConflictAttemptId(e.attemptId);
+      }
       setError(e instanceof Error ? e.message : String(e));
       setStopped(false); // submit failed; resume the timer while the user is still working
     } finally {
@@ -79,7 +87,7 @@ export function AnswerEditor({ problem, slug, draft, updateDraft, onSubmitted }:
     return <FeedbackPanel attemptId={attemptId} />;
   }
 
-  const errorBlock = <SubmissionError error={error} problemId={problem.id} />;
+  const errorBlock = <SubmissionError error={error} problemId={problem.id} savedAttemptId={conflictAttemptId} />;
 
   function shell(body: ReactNode) {
     return (

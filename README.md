@@ -20,6 +20,8 @@ pnpm dev
 
 Open http://localhost:3000.
 
+A development server does not run queued generation and evaluation jobs by default, because it shares the database with the Compose app, which does. If that container is not running, start with `JOB_WORKER=1 pnpm dev` (or set it in `.env`).
+
 Postgres listens on host port **5438** to avoid clashing with other local Postgres containers; if you want the standard 5432 instead, edit `docker-compose.yml` and the `DATABASE_URL` in `.env`.
 
 The database runs the `pgvector/pgvector:pg16` image (Postgres 16 + the `pgvector`
@@ -86,6 +88,8 @@ The same `.env` file works for both: when you run `pnpm dev`, the app reads `DAT
 ## Env
 
 See `.env.example`. Required: `DATABASE_URL`, `OPENAI_API_KEY`, `OPENAI_MODEL`, `LOCAL_USER_ID`, `APP_PASSWORD`, `SESSION_SECRET` (32+ characters).
+
+To generate and evaluate with Claude instead of OpenAI, set `MODEL_PROVIDER=anthropic` and `ANTHROPIC_API_KEY`. `OPENAI_API_KEY` and `OPENAI_MODEL` are then optional. Defaults: `ANTHROPIC_MODEL=claude-opus-5-5` (1M-token context window, no extra setting), `ANTHROPIC_EFFORT=xhigh`, `ANTHROPIC_MAX_TOKENS=64000`, and the same 20 and 10 minute timeouts (`ANTHROPIC_TIMEOUT_MS`, `ANTHROPIC_EVAL_TIMEOUT_MS`). Generation uses Anthropic's web search tool, which is billed per search and must be enabled for the organization in the Claude Console. Requests opt in to Anthropic's server-side fallback, so a request a safety classifier declines is rerun on the fallback model Anthropic recommends. Semantic duplicate detection still uses OpenAI embeddings and is skipped when `OPENAI_API_KEY` is not set.
 
 Optional (semantic dedup, with defaults): `EMBEDDING_MODEL` (`text-embedding-3-small`),
 `DEDUP_SIMILARITY_THRESHOLD` (`0.85`), `DEDUP_MAX_RETRIES` (`3`), `DEDUP_NEIGHBOR_K` (`5`).

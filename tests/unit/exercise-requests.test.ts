@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { pollForProblem, saveAttemptAndEvaluate, startEvaluation } from "@/components/today/requests";
+import { pollForProblem, saveAttemptAndEvaluate, startEvaluation, SubmissionConflict } from "@/components/today/requests";
 
 const fetchMock = vi.fn();
 const answer = { clientSubmissionId: "00000000-0000-4000-8000-000000000002", problemId: "problem", responseText: "My answer", timeSpentSeconds: 42 };
@@ -30,6 +30,16 @@ describe("saving answers", () => {
     // The editor must show feedback for this ID, not offer another submission.
     await expect(saveAttemptAndEvaluate(answer)).resolves.toBe(7);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports a spent submission id with the attempt it already saved", async () => {
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ error: "submission_conflict", attemptId: 12 }, { status: 409 })
+    );
+    const error = await saveAttemptAndEvaluate(answer).catch((e) => e);
+    expect(error).toBeInstanceOf(SubmissionConflict);
+    expect(error.attemptId).toBe(12);
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 
   it("does not evaluate when saving failed", async () => {

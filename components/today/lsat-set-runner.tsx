@@ -9,7 +9,7 @@ import { Separator } from "@/components/ui/separator";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Timer } from "./timer";
 import { FeedbackPanel } from "./feedback-panel";
-import { saveAttemptAndEvaluate } from "./requests";
+import { saveAttemptAndEvaluate, SubmissionConflict } from "./requests";
 import type { ExerciseDraft, DraftUpdate } from "./draft-storage";
 import { SubmissionError } from "./submission-error";
 import type { LsatPublicQuestion } from "@/lib/exercises/types";
@@ -42,6 +42,7 @@ export function LsatSetRunner({ problem, draft, updateDraft, onSubmitted }: {
   const [stopped, setStopped] = useState(false);
   const [attemptId, setAttemptId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [conflictAttemptId, setConflictAttemptId] = useState<number | null>(null);
 
   const q = questions[step];
   const answer = answers[q.number] ?? { choice: "", reasoning: "" };
@@ -61,6 +62,7 @@ export function LsatSetRunner({ problem, draft, updateDraft, onSubmitted }: {
     setSubmitting(true);
     setStopped(true);
     setError(null);
+    setConflictAttemptId(null);
     try {
       const elapsed = Math.floor((Date.now() - (draft.startedAt ?? Date.now())) / 1000);
       const responseText = JSON.stringify({
@@ -79,6 +81,12 @@ export function LsatSetRunner({ problem, draft, updateDraft, onSubmitted }: {
       setAttemptId(aid);
       onSubmitted(aid);
     } catch (e) {
+      if (e instanceof SubmissionConflict) {
+        // That id is spent on the earlier content. Without a new one every
+        // later submit of this draft, even after a reload, conflicts again.
+        updateDraft({ clientSubmissionId: crypto.randomUUID() });
+        setConflictAttemptId(e.attemptId);
+      }
       setError(e instanceof Error ? e.message : String(e));
       setStopped(false); // submit failed; resume the timer while the user is still working
     } finally {
@@ -171,7 +179,7 @@ export function LsatSetRunner({ problem, draft, updateDraft, onSubmitted }: {
           ) : null}
         </div>
 
-        <SubmissionError error={error} problemId={problem.id} />
+        <SubmissionError error={error} problemId={problem.id} savedAttemptId={conflictAttemptId} />
       </CardContent>
     </Card>
   );

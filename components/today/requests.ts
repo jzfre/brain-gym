@@ -56,6 +56,17 @@ export async function pollForProblem(jobId: string, signal: AbortSignal): Promis
   );
 }
 
+/** The draft's submission id already saved an attempt with different content. */
+export class SubmissionConflict extends Error {
+  constructor(public readonly attemptId: number | null) {
+    super(
+      "An earlier version of this answer was already saved. " +
+        "Submit again to save the current version as a new attempt."
+    );
+    this.name = "SubmissionConflict";
+  }
+}
+
 export async function saveAttemptAndEvaluate(input: {
   problemId: string;
   clientSubmissionId?: string;
@@ -72,6 +83,11 @@ export async function saveAttemptAndEvaluate(input: {
       throw new Error("Your session expired. Sign in again to submit this answer.");
     }
     const body = await response.json().catch(() => ({}));
+    if (response.status === 409 && body.error === "submission_conflict") {
+      throw new SubmissionConflict(
+        Number.isSafeInteger(body.attemptId) && body.attemptId > 0 ? body.attemptId : null
+      );
+    }
     throw new Error(body.message ?? `Failed to save attempt (${response.status}). Please retry.`);
   }
   const { attemptId } = await response.json();

@@ -73,11 +73,11 @@ export async function evaluateLsatAttempt(input: EvaluateInput): Promise<Evaluat
 
   const result = await runStructured({
     purpose: ModelRunPurpose.EVALUATE_ATTEMPT,
-    model: cfg.openai.model,
-    reasoningEffort: cfg.openai.reasoningEffort,
+    model: cfg.llm.model,
+    reasoningEffort: cfg.llm.effort,
     schema: LsatEvaluationSchema,
     schemaName: "LsatEvaluation",
-    timeoutMs: cfg.openai.evalTimeoutMs,
+    timeoutMs: cfg.llm.evalTimeoutMs,
     input: [
       { role: "system", content: base.content },
       { role: "system", content: `${ev.content}\n\n${EVALUATOR_BOUNDARY}` },

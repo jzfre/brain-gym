@@ -81,11 +81,27 @@ host Compose file; add it there if absent.
   exact uniqueness remains enforced. Check server logs for provider failures.
 - **Bad model output:** grading fails instead of saving inconsistent dimensions
   or scores. Check server logs / ModelRun data and retry the saved attempt.
-- **Login 429:** wait for `Retry-After` (at most 60 seconds). The shared-password
-  app permits ten failed logins per minute per process; public deployments should
-  also use proxy-level throttling to reduce deliberate lockout abuse.
+- **Login 429:** wait for `Retry-After` (at most 60 seconds). By default the
+  shared-password app permits ten failed logins per minute per process, counted
+  for all clients together, so anyone who can reach the login endpoint can keep
+  it locked. Behind a reverse proxy set `LOGIN_CLIENT_IP_HEADER` to the header
+  the proxy overwrites with the client address: the ten-per-minute budget then
+  applies per client, with 300 failures per minute overall as a backstop. Do not
+  set it to a header clients can send themselves.
 - **Prompt changes:** prompt versions are cached in process. Restart when changing
-  active prompts directly in the database. Rerunning `db:seed` now fills missing defaults only. To publish changed prompt files, create a new prompt version, deactivate the previous version for that role/exercise, and restart; preserve old version contents so historical references remain accurate.
+  active prompts directly in the database. Rerunning `db:seed` now fills missing defaults only. To publish changed prompt files run `pnpm prompts:publish` to list the prompts whose file differs from the active version, then `pnpm prompts:publish <name>` (or `--all`) and restart. In the container: `docker compose exec app tsx prisma/publish-prompts.ts <name>`. It adds a new active version and deactivates the previous ones; old version contents are preserved so historical references remain accurate. An explicit evaluation retry from History uses the prompts active at that time.
+- **Shipped prompt changes:** startup seeding publishes a changed prompt file
+  by itself when the active version is still an unmodified earlier default
+  (matched by the content hashes in `prisma/prompt-defaults.ts`). A prompt you
+  edited in the database is never replaced; startup logs that it differs and
+  `prompts:publish <name>` is the way to adopt the file. When you change a file
+  in `prompts/`, add the previous content's SHA-256 to that list.
+- **More than one server process:** a process that runs the worker claims queued
+  jobs and runs them with its own code. Production servers run it by default;
+  a development server does not, because `pnpm dev` normally shares the
+  database with the container. Set `JOB_WORKER=1` to run jobs in a development
+  server (required when no production server is running) and `JOB_WORKER=0` to
+  keep a production process out.
 - **Missing vector extension:** use the pgvector-enabled PostgreSQL 16 image and
   enable `vector` with an administrator. Never run `docker compose down -v` as an
   upgrade or repair step on a populated installation.

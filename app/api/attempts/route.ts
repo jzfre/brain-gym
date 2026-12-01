@@ -39,6 +39,9 @@ export async function POST(req: Request) {
       return NextResponse.json(
         {
           error: "submission_conflict",
+          // Lets the browser link to what was saved and resubmit the edited
+          // answer under a new submission id.
+          attemptId: attempt.id,
           message:
             "This submission was already saved with different content. Open History to review it."
         },

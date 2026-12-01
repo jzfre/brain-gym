@@ -24,6 +24,8 @@ export function problemEmbeddingText(p: EmbeddingTextInput): string {
 // Must match the vector(1536) column in the semantic-dedup migration.
 export const EMBEDDING_DIMENSIONS = 1536;
 
+let warnedNoEmbeddings = false;
+
 export type Embedder = (text: string) => Promise<number[]>;
 
 // Returns the embedding vector, or null on any failure. Embedding must never
@@ -36,6 +38,15 @@ export async function embedText(text: string, embed?: Embedder): Promise<number[
       vector = await embed(text);
     } else {
       const cfg = getConfig();
+      // Embeddings are an OpenAI feature. With another provider and no OpenAI
+      // key, exact-duplicate checks still apply; only the semantic gate is off.
+      if (!cfg.openai.apiKey) {
+        if (!warnedNoEmbeddings) {
+          warnedNoEmbeddings = true;
+          console.warn("[embedText] OPENAI_API_KEY is not set; semantic deduplication is off.");
+        }
+        return null;
+      }
       const resp = await getOpenAI().embeddings.create({
         model: cfg.embedding.model,
         input: text,

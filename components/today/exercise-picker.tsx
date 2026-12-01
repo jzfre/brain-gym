@@ -57,6 +57,8 @@ export function ExercisePicker({
   const [recoveryReady, setRecoveryReady] = useState(false);
   const [pendingGeneration, setPendingGeneration] = useState<PendingGeneration | null>(null);
   const pendingJobId = pendingGeneration?.jobId ?? null;
+  // A request that arrived in a link and that this browser never started.
+  const [linkedRequest, setLinkedRequest] = useState(false);
   const [generationAuthRequired, setGenerationAuthRequired] = useState(false);
   const [problem, setProblem] = useState<ProblemPayload | null>(initialProblem);
   const router = useRouter();
@@ -179,6 +181,7 @@ export function ExercisePicker({
       const controller = new AbortController();
       generationRef.current = controller;
       setGenerating(true);
+      setLinkedRequest(false);
       setError(null);
       setGenerationAuthRequired(false);
       setProblem(null);
@@ -225,6 +228,12 @@ export function ExercisePicker({
       const query = new URL(window.location.href).searchParams;
       const jobId = query.get("jobId");
       const requestId = query.get("generationId");
+      let stored: PendingGeneration | null = null;
+      try {
+        stored = readPendingGeneration(window.localStorage);
+      } catch {
+        /* Restricted storage. */
+      }
       let pending: PendingGeneration | null = null;
       if (jobId !== null) pending = validGenerationId(jobId) ? { version: 1, jobId } : null;
       else if (requestId !== null)
@@ -234,16 +243,28 @@ export function ExercisePicker({
           exerciseSlug: query.get("exerciseSlug"),
           difficulty: query.get("difficulty")
         });
-      else {
-        try {
-          pending = readPendingGeneration(window.localStorage);
-        } catch {
-          /* Restricted storage. */
+      else pending = stored;
+      // Polling a job id costs nothing. Sending a request starts paid work, so
+      // it happens without a click only for a request this browser stored when
+      // the user pressed Generate. A link alone must never start a generation.
+      const startedHere =
+        !!pending &&
+        "clientGenerationId" in pending &&
+        !!stored &&
+        "clientGenerationId" in stored &&
+        stored.clientGenerationId === pending.clientGenerationId;
+      if (startedHere && stored?.jobId) void resumeGeneration(stored.jobId);
+      else if (pending?.jobId) void resumeGeneration(pending.jobId);
+      else if (pending && "clientGenerationId" in pending) {
+        if (startedHere) void submitGeneration(pending);
+        else {
+          setPendingGeneration(pending);
+          setSlug(pending.exerciseSlug);
+          setDifficulty(pending.difficulty);
+          setLinkedRequest(true);
         }
-      }
-      if (pending?.jobId) void resumeGeneration(pending.jobId);
-      else if (pending && "clientGenerationId" in pending) void submitGeneration(pending);
-      else if (jobId !== null || requestId !== null) setError("Invalid generation recovery link.");
+      } else if (jobId !== null || requestId !== null)
+        setError("Invalid generation recovery link.");
     }
     setRecoveryReady(true);
     return () => generationRef.current?.abort();
@@ -259,6 +280,28 @@ export function ExercisePicker({
         exerciseSlug: slug,
         difficulty
       });
+  }
+
+  // Forgets the request in this browser only. A job the server already accepted
+  // keeps running there; its problem still appears under Admin → Problems.
+  function discardPending() {
+    if (!pendingGeneration) return;
+    generationRef.current?.abort();
+    generationRef.current = null;
+    try {
+      if (pendingGeneration.jobId)
+        clearPendingGeneration(window.localStorage, pendingGeneration.jobId);
+      if ("clientGenerationId" in pendingGeneration)
+        clearPendingGeneration(window.localStorage, pendingGeneration.clientGenerationId);
+    } catch {
+      /* Restricted storage. */
+    }
+    setPendingGeneration(null);
+    setLinkedRequest(false);
+    setGenerating(false);
+    setError(null);
+    setGenerationAuthRequired(false);
+    window.history.replaceState(null, "", "/today");
   }
 
   if (problem && (!draft || draft.startedAt === null)) {
@@ -349,12 +392,31 @@ export function ExercisePicker({
           </RadioGroup>
         </div>
 
-        <Button onClick={handleGenerate} disabled={generating || !recoveryReady}>
-          {generating ? "Generating…" : pendingGeneration ? "Check generation" : "Generate problem"}
-        </Button>
-        {pendingGeneration && (
+        <div className="flex flex-wrap items-center gap-3">
+          <Button onClick={handleGenerate} disabled={generating || !recoveryReady}>
+            {generating
+              ? "Generating…"
+              : pendingGeneration && !linkedRequest
+                ? "Check generation"
+                : "Generate problem"}
+          </Button>
+          {pendingGeneration && (
+            <Button variant="outline" onClick={discardPending}>
+              {linkedRequest ? "Discard" : "Forget this generation"}
+            </Button>
+          )}
+        </div>
+        {pendingGeneration && linkedRequest && (
+          <p role="status" className="text-sm text-muted-foreground">
+            This link asks for the exercise selected above. Nothing has started yet: choose Generate
+            problem to start it, or Discard to pick something else.
+          </p>
+        )}
+        {pendingGeneration && !linkedRequest && (
           <p role="status" className="text-sm text-muted-foreground">
             Your generation request is saved. You can reload or return to Today to resume it.
+            Forgetting it only stops this browser from checking; a generation the server already
+            started still finishes.
           </p>
         )}
         {error && (
