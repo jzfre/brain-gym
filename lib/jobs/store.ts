@@ -53,8 +53,10 @@ async function updateEvaluationAttempt(
     return;
   // Job status and the history-list projection change in the same transaction.
   // Never overwrite successfully persisted feedback, even after a stale failure.
+  // Rows already in the target state are filtered out, so the common no-op
+  // never waits on a row lock held by an in-flight evaluation write.
   await tx.attempt.updateMany({
-    where: { id: attemptId, userId: job.userId, evaluation: { is: null } },
+    where: { id: attemptId, userId: job.userId, status: { not: status }, evaluation: { is: null } },
     data: { status }
   });
 }
