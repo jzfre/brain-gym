@@ -19,8 +19,8 @@ export async function generateMemoProblem(input: GenerateInput): Promise<Generat
 
   const result = await runStructured({
     purpose: ModelRunPurpose.GENERATE_PROBLEM,
-    model: cfg.openai.model,
-    reasoningEffort: cfg.openai.reasoningEffort,
+    model: cfg.llm.model,
+    reasoningEffort: cfg.llm.effort,
     schema: MemoGeneratedProblemSchema,
     schemaName: "MemoGeneratedProblem",
     tools: [{ type: "web_search" }],
@@ -31,5 +31,5 @@ export async function generateMemoProblem(input: GenerateInput): Promise<Generat
     ]
   });
 
-  return { problem: result.parsed, modelRunId: result.modelRunId };
+  return { problem: { ...result.parsed, difficulty: input.difficulty }, modelRunId: result.modelRunId };
 }
